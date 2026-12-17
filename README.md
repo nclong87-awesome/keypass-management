@@ -17,9 +17,9 @@ React + TypeScript + Vite web client for the hardened LocalMcp KeyPass API, feat
 - **Search endpoint:** Uses `POST /api/keypass/search` with JSON body `{ "query": string, "top": number }`.
 - **Write endpoints:** `POST /api/keypass` and `PATCH /api/keypass/{id}` send plaintext `password` and `notes`; the server encrypts them using its configured `KeyPassPublicKey`.
 - **Client-side decryption:** Open **Settings → Private Key** to upload a `.pem`/`.key` file or paste a PKCS#8 RSA private key (supports both unencrypted `BEGIN PRIVATE KEY` and PBES2 passphrase-encrypted `BEGIN ENCRYPTED PRIVATE KEY`).
-- **Memory-only security:**
-  - The private key is imported as a non-extractable WebCrypto `CryptoKey` in React memory only and is never stored in `localStorage`, `sessionStorage`, `IndexedDB`, or cookies.
-  - Raw PEM text and passphrases are cleared from component state immediately after import.
+- **Vault security:**
+  - The private key is imported as a non-extractable WebCrypto `CryptoKey` and persisted in browser `IndexedDB` so the vault stays unlocked when you reopen the app, until you click **Lock Vault**.
+  - Raw PEM text, passphrases, decrypted passwords, and decrypted notes are never persisted in `localStorage`, `sessionStorage`, `IndexedDB`, or cookies; raw PEM and passphrase inputs are cleared immediately after import.
   - Passwords (`******`) and encrypted notes (`Encrypted note`) stay hidden by default and decrypt lazily per row on Reveal.
   - Revealed passwords and decrypted notes are cleared on search refresh, entry deletion, vault lock, or sign-out.
   - Editing an entry while the vault is locked disables the notes input and omits `notes` from `PATCH` so existing encrypted notes are never overwritten.

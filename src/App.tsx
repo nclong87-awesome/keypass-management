@@ -9,6 +9,11 @@ import {
   ApiError,
 } from './api/client';
 import { decryptKeyPassField, isRsaEncrypted } from './crypto/keypassCrypto';
+import {
+  loadPersistedPrivateKey,
+  savePersistedPrivateKey,
+  clearPersistedPrivateKey,
+} from './crypto/vaultKeyStore';
 import { Header } from './components/Header';
 import { SearchBar } from './components/SearchBar';
 import { ResultsView } from './components/ResultsView';
@@ -72,8 +77,9 @@ export default function App() {
     }
   });
 
-  // Memory-only RSA Private Key (non-extractable WebCrypto CryptoKey; never persisted)
+  // Non-extractable WebCrypto RSA Private Key (persisted in IndexedDB until locked)
   const [privateKey, setPrivateKey] = useState<CryptoKey | null>(null);
+  const vaultKeyMutationVersionRef = useRef<number>(0);
 
   // Search State & Refs
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -134,19 +140,48 @@ export default function App() {
     setIsSettingsOpen(true);
   }, []);
 
-  // Vault Unlock / Lock Handlers (Memory-Only)
+  // Restore persisted non-extractable CryptoKey on app load
+  useEffect(() => {
+    let cancelled = false;
+    const loadVersion = vaultKeyMutationVersionRef.current;
+
+    loadPersistedPrivateKey().then((storedKey) => {
+      if (
+        !cancelled &&
+        storedKey &&
+        vaultKeyMutationVersionRef.current === loadVersion
+      ) {
+        setPrivateKey(storedKey);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Vault Unlock / Lock Handlers (non-extractable CryptoKey persisted in IndexedDB until locked)
   const handleUnlockVault = useCallback(
     (key: CryptoKey) => {
+      vaultKeyMutationVersionRef.current += 1;
       clearDecryptedSecrets();
       setPrivateKey(key);
+      savePersistedPrivateKey(key).catch(() => {
+        addToast(
+          'Vault unlocked for this session, but browser storage blocked persisting the key.',
+          'info'
+        );
+      });
     },
-    [clearDecryptedSecrets]
+    [clearDecryptedSecrets, addToast]
   );
 
   const handleLockVault = useCallback(() => {
+    vaultKeyMutationVersionRef.current += 1;
     setPrivateKey(null);
     clearDecryptedSecrets();
-    addToast('Vault locked. Private key and revealed secrets cleared from memory.', 'info');
+    void clearPersistedPrivateKey();
+    addToast('Vault locked. Private key and revealed secrets cleared.', 'info');
   }, [clearDecryptedSecrets, addToast]);
 
   // Local Storage Save and Clear Helpers

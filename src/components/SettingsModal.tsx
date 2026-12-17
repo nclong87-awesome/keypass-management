@@ -222,7 +222,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       // Immediately clear raw PEM and passphrase from component state
       clearPrivateKeyForm();
       onUnlockVault(cryptoKey);
-      onNotify('Vault unlocked. Private key loaded in memory only.', 'success');
+      onNotify('Vault unlocked. It will stay unlocked until you lock the vault.', 'success');
       onClose();
     } catch (err: unknown) {
       const msg =
@@ -335,7 +335,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </p>
                   <p className="text-[11px] text-slate-500">
                     {isVaultUnlocked
-                      ? 'Non-extractable RSA key loaded in memory only'
+                      ? 'Non-extractable RSA key saved in browser IndexedDB until locked'
                       : 'Load your RSA private key to decrypt passwords and notes'}
                   </p>
                 </div>
@@ -514,7 +514,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
 
               <p className="text-xs text-slate-500 leading-relaxed">
-                Import your RSA private key (<code className="text-slate-700 font-semibold bg-slate-100 px-1 py-0.5 rounded">PKCS#8 PEM</code>) to decrypt passwords and notes strictly in your browser. The key is imported as non-extractable, held in memory only, and cleared on lock or page reload.
+                Import your RSA private key (<code className="text-slate-700 font-semibold bg-slate-100 px-1 py-0.5 rounded">PKCS#8 PEM</code>) to decrypt passwords and notes strictly in your browser. The key is imported as non-extractable and persisted in browser IndexedDB so the vault stays unlocked across reloads until you click Lock Vault. Raw PEM text and passphrases are never saved.
               </p>
 
               {/* Upload PEM File */}
