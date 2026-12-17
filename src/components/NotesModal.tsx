@@ -4,11 +4,17 @@ import { FileText, X, Copy, Check, ExternalLink, Hash } from 'lucide-react';
 
 interface NotesModalProps {
   item: KeyPass | null;
+  notesText: string | null;
   onClose: () => void;
   onNotify?: (message: string, type: 'success' | 'error' | 'info') => void;
 }
 
-export const NotesModal: React.FC<NotesModalProps> = ({ item, onClose, onNotify }) => {
+export const NotesModal: React.FC<NotesModalProps> = ({
+  item,
+  notesText,
+  onClose,
+  onNotify,
+}) => {
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const [copied, setCopied] = useState(false);
 
@@ -32,7 +38,7 @@ export const NotesModal: React.FC<NotesModalProps> = ({ item, onClose, onNotify 
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [item, onClose]);
 
-  if (!item) return null;
+  if (!item || notesText === null) return null;
 
   const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target === e.currentTarget) {
@@ -41,9 +47,9 @@ export const NotesModal: React.FC<NotesModalProps> = ({ item, onClose, onNotify 
   };
 
   const handleCopyNotes = async () => {
-    if (!item.notes) return;
+    if (!notesText) return;
     try {
-      await navigator.clipboard.writeText(item.notes);
+      await navigator.clipboard.writeText(notesText);
       setCopied(true);
       if (onNotify) {
         onNotify('Notes copied to clipboard!', 'success');
@@ -56,8 +62,8 @@ export const NotesModal: React.FC<NotesModalProps> = ({ item, onClose, onNotify 
     }
   };
 
-  const lineCount = item.notes ? item.notes.split('\n').length : 0;
-  const charCount = item.notes ? item.notes.length : 0;
+  const lineCount = notesText ? notesText.split('\n').length : 0;
+  const charCount = notesText ? notesText.length : 0;
 
   return (
     <div
@@ -146,7 +152,7 @@ export const NotesModal: React.FC<NotesModalProps> = ({ item, onClose, onNotify 
               <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
                 Full Notes ({charCount} chars{lineCount > 1 ? `, ${lineCount} lines` : ''})
               </span>
-              {item.notes && (
+              {notesText && (
                 <button
                   type="button"
                   id="btn-copy-modal-notes"
@@ -169,7 +175,7 @@ export const NotesModal: React.FC<NotesModalProps> = ({ item, onClose, onNotify 
             </div>
 
             <div className="bg-slate-900 text-slate-100 p-4 rounded-lg font-mono text-xs whitespace-pre-wrap break-all max-h-72 overflow-y-auto leading-relaxed border border-slate-800 shadow-inner select-all">
-              {item.notes || <span className="text-slate-500 italic">No notes provided for this entry.</span>}
+              {notesText || <span className="text-slate-500 italic">No notes provided for this entry.</span>}
             </div>
           </div>
         </div>

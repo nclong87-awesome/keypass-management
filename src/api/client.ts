@@ -23,20 +23,21 @@ export const getApiBaseUrl = (overrideUrl?: string): string => {
 };
 
 async function parseResponseError(response: Response): Promise<string> {
+  let serverDetail = '';
   try {
     const contentType = response.headers.get('content-type');
     if (contentType && contentType.includes('application/json')) {
       const data = await response.json();
       if (data && typeof data.error === 'string' && data.error.trim()) {
-        return data.error;
+        serverDetail = data.error.trim();
+      } else if (data && typeof data.message === 'string' && data.message.trim()) {
+        serverDetail = data.message.trim();
       }
-      if (data && typeof data.message === 'string' && data.message.trim()) {
-        return data.message;
+    } else {
+      const text = await response.text();
+      if (text && text.trim()) {
+        serverDetail = text.trim();
       }
-    }
-    const text = await response.text();
-    if (text && text.trim()) {
-      return text.trim();
     }
   } catch {
     // Ignore JSON/text parsing error
@@ -44,19 +45,25 @@ async function parseResponseError(response: Response): Promise<string> {
 
   switch (response.status) {
     case 400:
-      return 'Bad request. Please check input parameters.';
+      return serverDetail || 'Bad request. Please check input parameters.';
     case 401:
-      return 'Unauthorized. Bearer token missing or invalid.';
+      return serverDetail || 'Unauthorized. Bearer token missing or invalid.';
     case 403:
-      return 'Forbidden. You do not have permission to perform this action.';
+      return serverDetail
+        ? `Access denied (403): this client is not authorized for KeyPass or proxied access is blocked. (${serverDetail})`
+        : 'Access denied (403): this client is not authorized for KeyPass or proxied access is blocked.';
     case 404:
-      return 'Requested resource not found.';
+      return serverDetail || 'Requested resource not found.';
     case 409:
-      return 'Conflict. An entry with similar details already exists.';
+      return serverDetail || 'Conflict. An entry with similar details already exists.';
     case 500:
-      return 'Internal server error. Please try again later.';
+      return serverDetail || 'Internal server error. Please try again later.';
+    case 503:
+      return serverDetail
+        ? `Service unavailable (503): server-side KeyPass encryption (KeyPassPublicKey) is not configured. (${serverDetail})`
+        : 'Service unavailable (503): server-side KeyPass encryption (KeyPassPublicKey) is not configured.';
     default:
-      return `Request failed with status ${response.status}.`;
+      return serverDetail || `Request failed with status ${response.status}.`;
   }
 }
 
@@ -76,20 +83,19 @@ export async function searchKeyPassEntries(
   }
 
   const base = getApiBaseUrl(baseUrl);
-  const params = new URLSearchParams({
-    query: query.trim(),
-    top: String(top),
-  });
-
-  const url = `${base}/api/keypass/search?${params.toString()}`;
+  const url = `${base}/api/keypass/search`;
 
   try {
     const response = await fetch(url, {
-      method: 'GET',
+      method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
+      body: JSON.stringify({
+        query: query.trim(),
+        top,
+      }),
       signal,
     });
 

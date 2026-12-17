@@ -1,20 +1,25 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { KeyPass, UpdateKeyPassRequest } from '../types';
+import { decryptKeyPassField, isRsaEncrypted } from '../crypto/keypassCrypto';
 import { generateSecurePassword } from '../utils/passwordGenerator';
-import { X, Edit2, Eye, EyeOff, Wand2, Loader2 } from 'lucide-react';
+import { X, Edit2, Eye, EyeOff, Wand2, Loader2, Lock } from 'lucide-react';
 
 interface EditKeyPassModalProps {
   item: KeyPass | null;
+  privateKey: CryptoKey | null;
   loading: boolean;
   onClose: () => void;
+  onOpenVaultSettings: () => void;
   onSubmit: (id: string, data: UpdateKeyPassRequest) => Promise<void>;
   onNotify: (message: string, type: 'success' | 'error' | 'info') => void;
 }
 
 export const EditKeyPassModal: React.FC<EditKeyPassModalProps> = ({
   item,
+  privateKey,
   loading,
   onClose,
+  onOpenVaultSettings,
   onSubmit,
   onNotify,
 }) => {
@@ -23,23 +28,26 @@ export const EditKeyPassModal: React.FC<EditKeyPassModalProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [url, setUrl] = useState('');
   const [notes, setNotes] = useState('');
+  const [notesDecrypting, setNotesDecrypting] = useState(false);
+  const [notesDecryptError, setNotesDecryptError] = useState('');
+  const [notesEditable, setNotesEditable] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [validationError, setValidationError] = useState('');
 
   const titleInputRef = useRef<HTMLInputElement>(null);
 
-  // Pre-fill existing fields when item changes & auto focus Title
+  const hasEncryptedNotes = Boolean(item?.notes && isRsaEncrypted(item.notes));
+
+  // Pre-fill non-secret fields when item changes & auto focus Title
   useEffect(() => {
     if (item) {
       setTitle(item.title || '');
       setUsername(item.username || '');
       setNewPassword(''); // Never prefill password!
       setUrl(item.url || '');
-      setNotes(item.notes || '');
       setShowPassword(false);
       setValidationError('');
 
-      // Focus and select the title input so user can edit immediately
       const timer = setTimeout(() => {
         if (titleInputRef.current) {
           titleInputRef.current.focus();
@@ -49,6 +57,67 @@ export const EditKeyPassModal: React.FC<EditKeyPassModalProps> = ({
       return () => clearTimeout(timer);
     }
   }, [item]);
+
+  // Decrypt notes locally when item has encrypted notes and vault is unlocked;
+  // disable and omit notes from PATCH when vault is locked or decryption fails.
+  useEffect(() => {
+    if (!item) {
+      setNotes('');
+      setNotesDecrypting(false);
+      setNotesDecryptError('');
+      setNotesEditable(true);
+      return;
+    }
+
+    if (!item.notes || !isRsaEncrypted(item.notes)) {
+      setNotes(item.notes || '');
+      setNotesDecrypting(false);
+      setNotesDecryptError('');
+      setNotesEditable(true);
+      return;
+    }
+
+    if (!privateKey) {
+      setNotes('');
+      setNotesDecrypting(false);
+      setNotesDecryptError('');
+      setNotesEditable(false);
+      return;
+    }
+
+    let cancelled = false;
+    setNotesDecrypting(true);
+    setNotesDecryptError('');
+    setNotesEditable(false);
+
+    decryptKeyPassField(item.notes, privateKey, item.id, 'notes')
+      .then((plaintext) => {
+        if (!cancelled) {
+          setNotes(plaintext);
+          setNotesEditable(true);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Unable to decrypt notes with the loaded private key.';
+          setNotes('');
+          setNotesDecryptError(msg);
+          setNotesEditable(false);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setNotesDecrypting(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [item, privateKey]);
 
   // Handle Escape key
   useEffect(() => {
@@ -89,8 +158,12 @@ export const EditKeyPassModal: React.FC<EditKeyPassModalProps> = ({
       title: title.trim(),
       username: username.trim(),
       url: url.trim(),
-      notes: notes.trim(),
     };
+
+    // Only include notes when unlocked & decrypted (never overwrite encrypted notes while locked)
+    if (notesEditable && !notesDecrypting) {
+      payload.notes = notes.trim();
+    }
 
     // Only include password if non-empty string entered
     if (newPassword.trim()) {
@@ -105,6 +178,8 @@ export const EditKeyPassModal: React.FC<EditKeyPassModalProps> = ({
       // Error handled by parent
     }
   };
+
+  const isNotesLocked = hasEncryptedNotes && !privateKey;
 
   return (
     <div
@@ -249,19 +324,71 @@ export const EditKeyPassModal: React.FC<EditKeyPassModalProps> = ({
 
           {/* Notes */}
           <div>
-            <label
-              htmlFor="edit-notes-input"
-              className="block text-xs font-medium text-slate-700 mb-1"
-            >
-              Notes
-            </label>
-            <textarea
-              id="edit-notes-input"
-              rows={3}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none shadow-xs"
-            />
+            <div className="flex items-center justify-between mb-1">
+              <label
+                htmlFor="edit-notes-input"
+                className="block text-xs font-medium text-slate-700"
+              >
+                Notes
+              </label>
+              {isNotesLocked && (
+                <button
+                  type="button"
+                  id="btn-edit-unlock-notes"
+                  onClick={onOpenVaultSettings}
+                  className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-700 font-medium"
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>Unlock Vault</span>
+                </button>
+              )}
+            </div>
+
+            {isNotesLocked ? (
+              <div className="space-y-1.5">
+                <textarea
+                  id="edit-notes-input"
+                  rows={3}
+                  value=""
+                  disabled
+                  placeholder="Unlock private key to view or edit notes"
+                  className="w-full px-3.5 py-2 bg-slate-100 border border-slate-200 rounded-lg text-sm text-slate-500 placeholder-slate-500 resize-none cursor-not-allowed"
+                />
+                <p className="text-[11px] text-amber-700 flex items-center gap-1">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>
+                    Unlock private key to view or edit notes. Existing encrypted notes will be preserved on save.
+                  </span>
+                </p>
+              </div>
+            ) : notesDecrypting ? (
+              <div className="flex items-center gap-2 px-3.5 py-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                <span>Decrypting notes locally...</span>
+              </div>
+            ) : notesDecryptError ? (
+              <div className="space-y-1.5">
+                <textarea
+                  id="edit-notes-input"
+                  rows={3}
+                  value=""
+                  disabled
+                  placeholder="Encrypted notes could not be decrypted"
+                  className="w-full px-3.5 py-2 bg-rose-50/60 border border-rose-200 rounded-lg text-sm text-rose-700 placeholder-rose-400 resize-none cursor-not-allowed"
+                />
+                <p className="text-[11px] text-rose-700">
+                  {notesDecryptError} Existing encrypted notes will be preserved on save.
+                </p>
+              </div>
+            ) : (
+              <textarea
+                id="edit-notes-input"
+                rows={3}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none shadow-xs"
+              />
+            )}
           </div>
 
           {/* Actions */}
@@ -278,7 +405,7 @@ export const EditKeyPassModal: React.FC<EditKeyPassModalProps> = ({
             <button
               type="submit"
               id="btn-submit-edit-entry"
-              disabled={loading || !title.trim()}
+              disabled={loading || notesDecrypting || !title.trim()}
               className="flex items-center gap-2 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors shadow-xs disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200"
             >
               {loading ? (

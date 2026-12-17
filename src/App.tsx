@@ -8,13 +8,14 @@ import {
   getApiBaseUrl,
   ApiError,
 } from './api/client';
+import { decryptKeyPassField, isRsaEncrypted } from './crypto/keypassCrypto';
 import { Header } from './components/Header';
 import { SearchBar } from './components/SearchBar';
 import { ResultsView } from './components/ResultsView';
 import { AddKeyPassModal } from './components/AddKeyPassModal';
 import { EditKeyPassModal } from './components/EditKeyPassModal';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { ToastContainer } from './components/ToastContainer';
 import {
   ShieldAlert,
@@ -71,6 +72,9 @@ export default function App() {
     }
   });
 
+  // Memory-only RSA Private Key (non-extractable WebCrypto CryptoKey; never persisted)
+  const [privateKey, setPrivateKey] = useState<CryptoKey | null>(null);
+
   // Search State & Refs
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState<string>('');
@@ -80,11 +84,16 @@ export default function App() {
   const [hasSearched, setHasSearched] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
-  // Security: Per-row revealed password IDs state (Cleared on refresh/delete/logout)
+  // Security: Memory-only revealed/decrypted per-row state (cleared on refresh/delete/lock/sign-out)
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
+  const [decryptedPasswords, setDecryptedPasswords] = useState<Record<string, string>>({});
+  const [decryptedNotes, setDecryptedNotes] = useState<Record<string, string>>({});
+  const [decryptingPasswordIds, setDecryptingPasswordIds] = useState<Set<string>>(new Set());
+  const [decryptingNoteIds, setDecryptingNoteIds] = useState<Set<string>>(new Set());
 
   // Modals & Dialog State
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('bearer');
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [editingItem, setEditingItem] = useState<KeyPass | null>(null);
   const [deletingItem, setDeletingItem] = useState<KeyPass | null>(null);
@@ -111,6 +120,34 @@ export default function App() {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const clearDecryptedSecrets = useCallback(() => {
+    setRevealedIds(new Set());
+    setDecryptedPasswords({});
+    setDecryptedNotes({});
+    setDecryptingPasswordIds(new Set());
+    setDecryptingNoteIds(new Set());
+  }, []);
+
+  const openSettings = useCallback((tab: SettingsTab = 'bearer') => {
+    setSettingsTab(tab);
+    setIsSettingsOpen(true);
+  }, []);
+
+  // Vault Unlock / Lock Handlers (Memory-Only)
+  const handleUnlockVault = useCallback(
+    (key: CryptoKey) => {
+      clearDecryptedSecrets();
+      setPrivateKey(key);
+    },
+    [clearDecryptedSecrets]
+  );
+
+  const handleLockVault = useCallback(() => {
+    setPrivateKey(null);
+    clearDecryptedSecrets();
+    addToast('Vault locked. Private key and revealed secrets cleared from memory.', 'info');
+  }, [clearDecryptedSecrets, addToast]);
 
   // Local Storage Save and Clear Helpers
   const saveToken = useCallback((newToken: string, expiresInSeconds?: number) => {
@@ -156,11 +193,11 @@ export default function App() {
     } catch {
       // Ignore
     }
-    setRevealedIds(new Set());
+    clearDecryptedSecrets();
     setItems([]);
     setHasSearched(false);
     setSearchError(null);
-  }, []);
+  }, [clearDecryptedSecrets]);
 
   // Check token expiry periodically and on window focus
   useEffect(() => {
@@ -209,17 +246,105 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleGlobalShortcuts);
   }, []);
 
-  // Password Reveal Toggle Handler
-  const handleToggleReveal = (id: string) => {
-    setRevealedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
+  // Lazy Per-Row Password Reveal Handler
+  const handleToggleRevealPassword = async (item: KeyPass) => {
+    if (revealedIds.has(item.id)) {
+      setRevealedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      setDecryptedPasswords((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      return;
+    }
+
+    if (!item.password || item.password === '[unavailable]') {
+      return;
+    }
+
+    if (isRsaEncrypted(item.password)) {
+      if (!privateKey) {
+        addToast('Vault is locked. Load your RSA private key in Settings to reveal passwords.', 'info');
+        openSettings('privateKey');
+        return;
       }
-      return next;
-    });
+
+      setDecryptingPasswordIds((prev) => new Set(prev).add(item.id));
+      try {
+        const plaintext = await decryptKeyPassField(
+          item.password,
+          privateKey,
+          item.id,
+          'password'
+        );
+        setDecryptedPasswords((prev) => ({ ...prev, [item.id]: plaintext }));
+        setRevealedIds((prev) => new Set(prev).add(item.id));
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to decrypt password.';
+        addToast(msg, 'error');
+      } finally {
+        setDecryptingPasswordIds((prev) => {
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+      }
+    } else {
+      // Plaintext fallback (non-encrypted legacy field)
+      setDecryptedPasswords((prev) => ({ ...prev, [item.id]: item.password }));
+      setRevealedIds((prev) => new Set(prev).add(item.id));
+    }
+  };
+
+  // Lazy Per-Row Notes Reveal Handler
+  const handleRevealNotes = async (item: KeyPass): Promise<string | null> => {
+    if (!item.notes) {
+      return '';
+    }
+
+    if (decryptedNotes[item.id] !== undefined) {
+      return decryptedNotes[item.id];
+    }
+
+    if (isRsaEncrypted(item.notes)) {
+      if (!privateKey) {
+        addToast('Vault is locked. Load your RSA private key in Settings to reveal encrypted notes.', 'info');
+        openSettings('privateKey');
+        return null;
+      }
+
+      setDecryptingNoteIds((prev) => new Set(prev).add(item.id));
+      try {
+        const plaintext = await decryptKeyPassField(
+          item.notes,
+          privateKey,
+          item.id,
+          'notes'
+        );
+        setDecryptedNotes((prev) => ({ ...prev, [item.id]: plaintext }));
+        return plaintext;
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to decrypt notes.';
+        addToast(msg, 'error');
+        return null;
+      } finally {
+        setDecryptingNoteIds((prev) => {
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+      }
+    }
+
+    // Plaintext fallback (non-encrypted legacy field)
+    setDecryptedNotes((prev) => ({ ...prev, [item.id]: item.notes }));
+    return item.notes;
   };
 
   // Search Action
@@ -234,13 +359,13 @@ export default function App() {
 
     if (!token) {
       setSearchError('Authorization token required to search entries.');
-      setIsSettingsOpen(true);
+      openSettings('bearer');
       return;
     }
 
     setLoading(true);
     setSearchError(null);
-    setRevealedIds(new Set()); // Security: Clear revealed password state on search refresh
+    clearDecryptedSecrets(); // Security: Clear revealed passwords & notes on search refresh
 
     try {
       const results = await searchKeyPassEntries(q, limit, token, baseUrl);
@@ -248,7 +373,7 @@ export default function App() {
       setHasSearched(true);
     } catch (err: unknown) {
       if (err instanceof ApiError) {
-        if (err.status === 401 || err.status === 403) {
+        if (err.status === 401) {
           handleClearToken();
           setIsTokenExpired(true);
           setSearchError('Authorization token is invalid or has expired. Please re-connect.');
@@ -274,14 +399,14 @@ export default function App() {
     setItems([]);
     setHasSearched(false);
     setSearchError(null);
-    setRevealedIds(new Set());
+    clearDecryptedSecrets();
   };
 
   // Create KeyPass Action
   const handleCreateSubmit = async (data: CreateKeyPassRequest) => {
     if (!token) {
       addToast('Authorization token required.', 'error');
-      setIsSettingsOpen(true);
+      openSettings('bearer');
       return;
     }
 
@@ -290,7 +415,7 @@ export default function App() {
     try {
       const created = await createKeyPassEntry(data, token, baseUrl);
       addToast(`Created KeyPass entry for "${created.title}"`, 'success');
-      setRevealedIds(new Set());
+      clearDecryptedSecrets();
 
       // Prepend to current list or refresh search
       if (query.trim()) {
@@ -300,11 +425,11 @@ export default function App() {
         setHasSearched(true);
       }
     } catch (err: unknown) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      if (err instanceof ApiError && err.status === 401) {
         handleClearToken();
         setIsTokenExpired(true);
         addToast('Authorization token is invalid or expired. Please re-connect.', 'error');
-        setIsSettingsOpen(true);
+        openSettings('bearer');
       } else {
         const msg = err instanceof Error ? err.message : 'Failed to create entry.';
         addToast(msg, 'error');
@@ -319,7 +444,7 @@ export default function App() {
   const handleEditSubmit = async (id: string, data: UpdateKeyPassRequest) => {
     if (!token) {
       addToast('Authorization token required.', 'error');
-      setIsSettingsOpen(true);
+      openSettings('bearer');
       return;
     }
 
@@ -332,18 +457,28 @@ export default function App() {
       // Update in local results list
       setItems((prev) => prev.map((item) => (item.id === id ? updated : item)));
 
-      // Security: Clear reveal state for this item
+      // Security: Clear revealed password and decrypted notes for this item
       setRevealedIds((prev) => {
         const next = new Set(prev);
         next.delete(id);
         return next;
       });
+      setDecryptedPasswords((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setDecryptedNotes((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     } catch (err: unknown) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      if (err instanceof ApiError && err.status === 401) {
         handleClearToken();
         setIsTokenExpired(true);
         addToast('Authorization token is invalid or expired. Please re-connect.', 'error');
-        setIsSettingsOpen(true);
+        openSettings('bearer');
       } else {
         const msg = err instanceof Error ? err.message : 'Failed to update entry.';
         addToast(msg, 'error');
@@ -358,7 +493,7 @@ export default function App() {
   const handleDeleteConfirm = async (id: string) => {
     if (!token) {
       addToast('Authorization token required.', 'error');
-      setIsSettingsOpen(true);
+      openSettings('bearer');
       return;
     }
 
@@ -372,20 +507,16 @@ export default function App() {
       // HTTP 204 Success: Remove item immediately from search results
       setItems((prev) => prev.filter((item) => item.id !== id));
 
-      // Security: Clear revealed state
-      setRevealedIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+      // Security: Clear all revealed passwords and decrypted notes on delete
+      clearDecryptedSecrets();
 
       setDeletingItem(null);
     } catch (err: unknown) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      if (err instanceof ApiError && err.status === 401) {
         handleClearToken();
         setIsTokenExpired(true);
         addToast('Authorization token is invalid or expired. Please re-connect.', 'error');
-        setIsSettingsOpen(true);
+        openSettings('bearer');
       } else {
         const msg = err instanceof Error ? err.message : 'Failed to delete entry.';
         addToast(msg, 'error');
@@ -395,16 +526,21 @@ export default function App() {
     }
   };
 
+  const isVaultUnlocked = Boolean(privateKey);
+
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-900 flex flex-col font-sans antialiased selection:bg-indigo-500 selection:text-white">
       {/* Header */}
       <Header
         isAuthenticated={Boolean(token)}
-        onOpenSettings={() => setIsSettingsOpen(true)}
+        isVaultUnlocked={isVaultUnlocked}
+        onOpenSettings={() => openSettings('bearer')}
+        onOpenVaultSettings={() => openSettings('privateKey')}
+        onLockVault={handleLockVault}
         onOpenAddModal={() => {
           if (!token) {
             addToast('Please configure a Bearer token first.', 'info');
-            setIsSettingsOpen(true);
+            openSettings('bearer');
           } else {
             setIsAddOpen(true);
           }
@@ -465,7 +601,7 @@ export default function App() {
               <button
                 type="button"
                 id="btn-open-settings-prompt"
-                onClick={() => setIsSettingsOpen(true)}
+                onClick={() => openSettings('bearer')}
                 className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-xs"
               >
                 <Server className="w-4 h-4" />
@@ -542,14 +678,19 @@ export default function App() {
               </span>
               <span className="flex items-center gap-1 text-[11px] text-slate-500">
                 <Info className="w-3.5 h-3.5 text-slate-400" />
-                Passwords masked revealing last 4 characters by default
+                Passwords and encrypted notes remain hidden until revealed
               </span>
             </div>
 
             <ResultsView
               items={items}
               revealedIds={revealedIds}
-              onToggleReveal={handleToggleReveal}
+              decryptedPasswords={decryptedPasswords}
+              decryptedNotes={decryptedNotes}
+              decryptingPasswordIds={decryptingPasswordIds}
+              decryptingNoteIds={decryptingNoteIds}
+              onToggleRevealPassword={handleToggleRevealPassword}
+              onRevealNotes={handleRevealNotes}
               onEdit={(item) => setEditingItem(item)}
               onDelete={(item) => setDeletingItem(item)}
               onNotify={addToast}
@@ -561,7 +702,7 @@ export default function App() {
       {/* Footer */}
       <footer className="border-t border-slate-200 py-4 mt-8 bg-white text-center text-xs text-slate-500">
         <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 flex flex-col sm:flex-row items-center justify-between gap-2 font-mono">
-          <span>KeyPass Manager • Real Backend API Integration</span>
+          <span>KeyPass Manager • End-to-End Client-Side RSA Decryption</span>
           <span>Target: {baseUrl}</span>
         </div>
       </footer>
@@ -569,12 +710,16 @@ export default function App() {
       {/* Modals & Dialogs */}
       <SettingsModal
         isOpen={isSettingsOpen}
+        initialTab={settingsTab}
         currentToken={token}
         currentBaseUrl={baseUrl}
+        isVaultUnlocked={isVaultUnlocked}
         onClose={() => setIsSettingsOpen(false)}
         onSaveToken={(t, exp) => saveToken(t, exp)}
         onSaveBaseUrl={(url) => saveBaseUrl(url)}
         onClearToken={handleClearToken}
+        onUnlockVault={handleUnlockVault}
+        onLockVault={handleLockVault}
         onNotify={addToast}
       />
 
@@ -588,8 +733,10 @@ export default function App() {
 
       <EditKeyPassModal
         item={editingItem}
+        privateKey={privateKey}
         loading={editLoading}
         onClose={() => setEditingItem(null)}
+        onOpenVaultSettings={() => openSettings('privateKey')}
         onSubmit={handleEditSubmit}
         onNotify={addToast}
       />
