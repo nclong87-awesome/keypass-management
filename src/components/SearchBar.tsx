@@ -172,19 +172,10 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                       type="button"
                       onClick={() => onSelectTerm(item.term)}
                       disabled={loading}
-                      className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 font-medium cursor-pointer disabled:opacity-50"
-                      title={`Search "${item.term}" (used ${item.count} ${item.count === 1 ? 'time' : 'times'})`}
+                      className="inline-flex items-center pl-2.5 pr-1 py-1 font-medium cursor-pointer disabled:opacity-50"
+                      title={`Search "${item.term}"`}
                     >
                       <span className="max-w-[140px] truncate">{item.term}</span>
-                      <span
-                        className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
-                          isActive
-                            ? 'bg-white/20 text-white'
-                            : 'bg-slate-100 text-slate-500 group-hover:bg-indigo-100 group-hover:text-indigo-700'
-                        }`}
-                      >
-                        {item.count}
-                      </span>
                     </button>
                     <button
                       type="button"
