@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { KeyPass, CreateKeyPassRequest, UpdateKeyPassRequest, ToastMessage } from './types';
 import {
   searchKeyPassEntries,
@@ -14,6 +14,15 @@ import {
   savePersistedPrivateKey,
   clearPersistedPrivateKey,
 } from './crypto/vaultKeyStore';
+import {
+  SearchTermStat,
+  loadSearchHistory,
+  recordSearchTerm,
+  removeSearchTerm,
+  clearSearchHistory,
+  getTopSearchTerms,
+  MAX_DISPLAYED_TOP_TERMS,
+} from './utils/searchHistory';
 import { Header } from './components/Header';
 import { SearchBar } from './components/SearchBar';
 import { ResultsView } from './components/ResultsView';
@@ -29,7 +38,7 @@ import {
   AlertTriangle,
   Server,
   Sparkles,
-  Info,
+  ShieldCheck,
 } from 'lucide-react';
 
 const STORAGE_KEY_TOKEN = 'keypass_access_token';
@@ -81,7 +90,7 @@ export default function App() {
   const [privateKey, setPrivateKey] = useState<CryptoKey | null>(null);
   const vaultKeyMutationVersionRef = useRef<number>(0);
 
-  // Search State & Refs
+  // Search State & Most Used Search Terms
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState<string>('');
   const [top, setTop] = useState<number>(5);
@@ -89,6 +98,14 @@ export default function App() {
   const [loading, setLoading] = useState<boolean>(false);
   const [hasSearched, setHasSearched] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchHistory, setSearchHistory] = useState<SearchTermStat[]>(() =>
+    loadSearchHistory()
+  );
+
+  const topSearchTerms = useMemo(
+    () => getTopSearchTerms(searchHistory, MAX_DISPLAYED_TOP_TERMS),
+    [searchHistory]
+  );
 
   // Security: Memory-only revealed/decrypted per-row state (cleared on refresh/delete/lock/sign-out)
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
@@ -383,7 +400,11 @@ export default function App() {
   };
 
   // Search Action
-  const handleSearch = async (overrideQuery?: string, overrideTop?: number) => {
+  const handleSearch = async (
+    overrideQuery?: string,
+    overrideTop?: number,
+    options?: { skipRecordHistory?: boolean }
+  ) => {
     const q = overrideQuery !== undefined ? overrideQuery : query;
     const limit = overrideTop !== undefined ? overrideTop : top;
 
@@ -406,6 +427,9 @@ export default function App() {
       const results = await searchKeyPassEntries(q, limit, token, baseUrl);
       setItems(results);
       setHasSearched(true);
+      if (!options?.skipRecordHistory) {
+        setSearchHistory((prev) => recordSearchTerm(prev, q));
+      }
     } catch (err: unknown) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
@@ -427,6 +451,20 @@ export default function App() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSelectSearchTerm = (term: string) => {
+    setQuery(term);
+    void handleSearch(term, top);
+  };
+
+  const handleRemoveSearchTerm = (normalized: string) => {
+    setSearchHistory((prev) => removeSearchTerm(prev, normalized));
+  };
+
+  const handleClearSearchHistory = () => {
+    setSearchHistory(clearSearchHistory());
+    addToast('Cleared saved search terms.', 'info');
   };
 
   const handleClearSearch = () => {
@@ -454,7 +492,7 @@ export default function App() {
 
       // Prepend to current list or refresh search
       if (query.trim()) {
-        await handleSearch();
+        await handleSearch(query, top, { skipRecordHistory: true });
       } else {
         setItems((prev) => [created, ...prev]);
         setHasSearched(true);
@@ -564,7 +602,7 @@ export default function App() {
   const isVaultUnlocked = Boolean(privateKey);
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] text-slate-900 flex flex-col font-sans antialiased selection:bg-indigo-500 selection:text-white">
+    <div className="min-h-screen app-surface-bg text-slate-900 flex flex-col font-sans antialiased selection:bg-indigo-600 selection:text-white">
       {/* Header */}
       <Header
         isAuthenticated={Boolean(token)}
@@ -583,32 +621,36 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 xl:px-10 py-6 space-y-6">
-        {/* Search & Limit Control Bar */}
+      <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 xl:px-10 py-6 sm:py-8 space-y-6">
+        {/* Search & Most Used Terms Command Card */}
         <SearchBar
           inputRef={searchInputRef}
           query={query}
           top={top}
           loading={loading}
+          topTerms={topSearchTerms}
           onQueryChange={setQuery}
           onTopChange={(newTop) => {
             setTop(newTop);
             if (query.trim() && token) {
-              handleSearch(query, newTop);
+              void handleSearch(query, newTop, { skipRecordHistory: true });
             }
           }}
-          onSearch={() => handleSearch()}
+          onSearch={() => void handleSearch()}
           onClear={handleClearSearch}
+          onSelectTerm={handleSelectSearchTerm}
+          onRemoveTerm={handleRemoveSearchTerm}
+          onClearHistory={handleClearSearchHistory}
         />
 
         {/* Unauthenticated / Prompt State */}
         {!token && (
           <div
             id="auth-prompt-card"
-            className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 text-center max-w-xl mx-auto space-y-4 shadow-sm"
+            className="bg-white border border-slate-200/80 rounded-2xl p-8 text-center max-w-lg mx-auto space-y-4 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.08)]"
           >
             <div
-              className={`w-12 h-12 rounded-full border flex items-center justify-center mx-auto ${
+              className={`w-12 h-12 rounded-2xl border flex items-center justify-center mx-auto ${
                 isTokenExpired
                   ? 'bg-amber-50 border-amber-200 text-amber-600'
                   : 'bg-indigo-50 border-indigo-100 text-indigo-600'
@@ -621,23 +663,23 @@ export default function App() {
               )}
             </div>
             <div>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-base font-bold text-slate-900">
                 {isTokenExpired
                   ? 'Authorization Token Expired or Invalid'
-                  : 'Authorization Token Required'}
+                  : 'Connect to Your KeyPass Vault'}
               </h2>
-              <p className="text-sm text-slate-600 mt-1 max-w-md mx-auto leading-relaxed">
+              <p className="text-sm text-slate-500 mt-1.5 max-w-sm mx-auto leading-relaxed">
                 {isTokenExpired
-                  ? 'Your stored session access token has expired or is no longer valid. Please re-connect to request a new token.'
-                  : 'All KeyPass endpoints require a valid Bearer token. Paste an existing token or obtain one via Client Credentials in Settings.'}
+                  ? 'Your session access token has expired or is no longer valid. Re-connect in Settings to continue.'
+                  : 'Configure a Bearer token or request one via Client Credentials in Settings to start searching.'}
               </p>
             </div>
-            <div className="pt-2 flex justify-center">
+            <div className="pt-1 flex justify-center">
               <button
                 type="button"
                 id="btn-open-settings-prompt"
                 onClick={() => openSettings('bearer')}
-                className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-xs"
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold transition-all shadow-sm shadow-indigo-600/20 cursor-pointer"
               >
                 <Server className="w-4 h-4" />
                 <span>Configure Token & Settings</span>
@@ -650,7 +692,7 @@ export default function App() {
         {token && searchError && (
           <div
             id="search-error-banner"
-            className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-3 shadow-xs"
+            className="p-4 rounded-2xl bg-rose-50/90 border border-rose-200 text-rose-900 flex items-start gap-3 shadow-xs"
           >
             <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
             <div className="flex-1 text-sm">
@@ -660,11 +702,31 @@ export default function App() {
             <button
               type="button"
               id="btn-retry-search"
-              onClick={() => handleSearch()}
-              className="px-3 py-1 bg-white hover:bg-rose-100 text-rose-700 rounded text-xs font-medium border border-rose-300 transition-colors shadow-xs"
+              onClick={() => void handleSearch()}
+              className="px-3 py-1.5 bg-white hover:bg-rose-100 text-rose-700 rounded-lg text-xs font-semibold border border-rose-200 transition-colors shadow-2xs cursor-pointer"
             >
               Retry
             </button>
+          </div>
+        )}
+
+        {/* Loading Skeleton */}
+        {token && loading && (
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.08)]">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="flex items-center gap-4 py-2 animate-pulse"
+              >
+                <div className="w-9 h-9 rounded-xl bg-slate-200/80 shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-3.5 bg-slate-200/80 rounded w-1/4" />
+                  <div className="h-2.5 bg-slate-100 rounded w-1/6" />
+                </div>
+                <div className="hidden sm:block h-7 bg-slate-100 rounded-lg w-32" />
+                <div className="hidden md:block h-7 bg-slate-100 rounded-lg w-40" />
+              </div>
+            ))}
           </div>
         )}
 
@@ -672,16 +734,16 @@ export default function App() {
         {token && !loading && !hasSearched && !searchError && (
           <div
             id="initial-empty-state"
-            className="bg-white border border-slate-200 rounded-xl p-8 sm:p-12 text-center max-w-md mx-auto space-y-3 shadow-xs"
+            className="bg-white border border-slate-200/80 rounded-2xl p-10 text-center max-w-md mx-auto space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.08)]"
           >
-            <div className="w-12 h-12 rounded-full bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 mx-auto">
-              <Sparkles className="w-6 h-6 text-indigo-600" />
+            <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 mx-auto">
+              <Sparkles className="w-6 h-6" />
             </div>
-            <h3 className="text-base font-semibold text-slate-900">
+            <h3 className="text-base font-bold text-slate-900">
               Semantic Vault Search
             </h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Enter a search query above to query KeyPass entries using semantic similarity. Results match concept terms like <code className="text-indigo-600 font-semibold bg-indigo-50 px-1 py-0.5 rounded">github</code>, <code className="text-indigo-600 font-semibold bg-indigo-50 px-1 py-0.5 rounded">email</code>, or <code className="text-indigo-600 font-semibold bg-indigo-50 px-1 py-0.5 rounded">cloud</code>.
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Type a service, username, or concept above—or click one of your most used search terms—to retrieve matching entries.
             </p>
           </div>
         )}
@@ -690,30 +752,39 @@ export default function App() {
         {token && !loading && hasSearched && items.length === 0 && !searchError && (
           <div
             id="no-results-state"
-            className="bg-white border border-slate-200 rounded-xl p-8 text-center max-w-md mx-auto space-y-3 shadow-xs"
+            className="bg-white border border-slate-200/80 rounded-2xl p-10 text-center max-w-md mx-auto space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.08)]"
           >
-            <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 mx-auto">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-500 mx-auto">
               <SearchX className="w-6 h-6" />
             </div>
-            <h3 className="text-base font-semibold text-slate-900">
-              No matching KeyPass entries found
+            <h3 className="text-base font-bold text-slate-900">
+              No matching entries found
             </h3>
-            <p className="text-xs text-slate-600">
-              No entries matched your query <span className="font-mono text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">"{query}"</span>. Try a different query or add a new entry.
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Nothing matched <span className="font-mono text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">"{query}"</span>. Try a different keyword or add a new entry.
             </p>
           </div>
         )}
 
         {/* Results List Component */}
-        {token && items.length > 0 && (
+        {token && !loading && items.length > 0 && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between text-xs text-slate-600 px-1">
-              <span>
-                Found <strong className="text-slate-900 font-semibold">{items.length}</strong> {items.length === 1 ? 'entry' : 'entries'}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1">
+              <span className="inline-flex items-center gap-1.5">
+                Showing <strong className="text-slate-900 font-semibold">{items.length}</strong>{' '}
+                {items.length === 1 ? 'entry' : 'entries'}
+                {query.trim() && (
+                  <>
+                    {' '}for{' '}
+                    <span className="font-mono text-slate-700 bg-white px-1.5 py-0.5 rounded-md border border-slate-200/80">
+                      {query.trim()}
+                    </span>
+                  </>
+                )}
               </span>
-              <span className="flex items-center gap-1 text-[11px] text-slate-500">
-                <Info className="w-3.5 h-3.5 text-slate-400" />
-                Passwords and encrypted notes remain hidden until revealed
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                Passwords & encrypted notes stay hidden until revealed
               </span>
             </div>
 
@@ -735,10 +806,10 @@ export default function App() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-200 py-4 mt-8 bg-white text-center text-xs text-slate-500">
-        <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 flex flex-col sm:flex-row items-center justify-between gap-2 font-mono">
-          <span>KeyPass Manager • End-to-End Client-Side RSA Decryption</span>
-          <span>Target: {baseUrl}</span>
+      <footer className="border-t border-slate-200/70 py-4 mt-8 bg-white/70 backdrop-blur-xs text-center text-xs text-slate-500">
+        <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 flex flex-col sm:flex-row items-center justify-between gap-2 font-mono text-[11px]">
+          <span>KeyPass Manager • Client-Side RSA-OAEP + AES-256-GCM</span>
+          <span className="text-slate-400">API: {baseUrl}</span>
         </div>
       </footer>
 
