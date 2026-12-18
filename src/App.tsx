@@ -353,6 +353,42 @@ export default function App() {
     }
   };
 
+  // Decrypt password on demand for clipboard copy without revealing it in UI
+  const handleResolvePasswordForCopy = async (item: KeyPass): Promise<string | null> => {
+    if (!item.password || item.password === '[unavailable]') {
+      addToast('Password is unavailable for this entry.', 'error');
+      return null;
+    }
+
+    if (decryptedPasswords[item.id] !== undefined) {
+      return decryptedPasswords[item.id];
+    }
+
+    if (isRsaEncrypted(item.password)) {
+      if (!privateKey) {
+        addToast('Vault is locked. Load your RSA private key in Settings to copy passwords.', 'info');
+        openSettings('privateKey');
+        return null;
+      }
+
+      try {
+        return await decryptKeyPassField(
+          item.password,
+          privateKey,
+          item.id,
+          'password'
+        );
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to decrypt password.';
+        addToast(msg, 'error');
+        return null;
+      }
+    }
+
+    return item.password;
+  };
+
   // Lazy Per-Row Notes Reveal Handler
   const handleRevealNotes = async (item: KeyPass): Promise<string | null> => {
     if (!item.notes) {
@@ -796,6 +832,7 @@ export default function App() {
               decryptingPasswordIds={decryptingPasswordIds}
               decryptingNoteIds={decryptingNoteIds}
               onToggleRevealPassword={handleToggleRevealPassword}
+              onResolvePassword={handleResolvePasswordForCopy}
               onRevealNotes={handleRevealNotes}
               onEdit={(item) => setEditingItem(item)}
               onDelete={(item) => setDeletingItem(item)}

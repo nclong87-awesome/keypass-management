@@ -26,6 +26,7 @@ interface ResultsViewProps {
   decryptingPasswordIds: Set<string>;
   decryptingNoteIds: Set<string>;
   onToggleRevealPassword: (item: KeyPass) => Promise<void> | void;
+  onResolvePassword: (item: KeyPass) => Promise<string | null>;
   onRevealNotes: (item: KeyPass) => Promise<string | null>;
   onEdit: (item: KeyPass) => void;
   onDelete: (item: KeyPass) => void;
@@ -67,12 +68,14 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   decryptingPasswordIds,
   decryptingNoteIds,
   onToggleRevealPassword,
+  onResolvePassword,
   onRevealNotes,
   onEdit,
   onDelete,
   onNotify,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copyingPasswordId, setCopyingPasswordId] = useState<string | null>(null);
   const [copiedUsernameId, setCopiedUsernameId] = useState<string | null>(null);
   const [selectedNotesItem, setSelectedNotesItem] = useState<KeyPass | null>(null);
 
@@ -84,17 +87,26 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   }, [selectedNotesItem, decryptedNotes]);
 
   const handleCopyPassword = async (item: KeyPass) => {
-    const isRevealed = revealedIds.has(item.id);
-    const plaintext = decryptedPasswords[item.id];
-
-    if (!isRevealed || plaintext === undefined) {
-      onNotify('Reveal the password first before copying.', 'info');
+    if (!item.password || item.password === '[unavailable]') {
+      onNotify('Password is unavailable for this entry.', 'error');
       return;
     }
 
-    if (item.password === '[unavailable]') {
-      onNotify('Password is unavailable for this entry.', 'error');
-      return;
+    let plaintext: string | null =
+      revealedIds.has(item.id) && decryptedPasswords[item.id] !== undefined
+        ? decryptedPasswords[item.id]
+        : null;
+
+    if (plaintext === null) {
+      setCopyingPasswordId(item.id);
+      try {
+        plaintext = await onResolvePassword(item);
+      } finally {
+        setCopyingPasswordId((prev) => (prev === item.id ? null : prev));
+      }
+      if (plaintext === null) {
+        return;
+      }
     }
 
     try {
@@ -179,12 +191,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                 const isUnavailable = item.password === '[unavailable]';
                 const isEmptyPassword = !item.password;
                 const isDecryptingPwd = decryptingPasswordIds.has(item.id);
+                const isCopyingPwd = copyingPasswordId === item.id;
                 const revealedPwd = decryptedPasswords[item.id];
                 const canCopyPassword =
-                  isRevealed &&
-                  !isUnavailable &&
-                  !isEmptyPassword &&
-                  revealedPwd !== undefined;
+                  !isUnavailable && !isEmptyPassword && !isCopyingPwd;
 
                 const hasNotes = Boolean(item.notes);
                 const hasEncryptedNote = hasNotes && isRsaEncrypted(item.notes);
@@ -313,11 +323,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                             )}
                           </button>
 
-                          {/* Copy password (disabled until revealed) */}
+                          {/* Copy password (decrypts on demand without revealing) */}
                           <button
                             type="button"
                             id={`btn-copy-password-${item.id}`}
-                            onClick={() => handleCopyPassword(item)}
+                            onClick={() => void handleCopyPassword(item)}
                             disabled={!canCopyPassword}
                             className={`p-1.5 rounded-lg transition-colors border shrink-0 ${
                               !canCopyPassword
@@ -325,13 +335,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                                 : 'bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border-slate-200/90 cursor-pointer'
                             }`}
                             aria-label={`Copy password for ${item.title}`}
-                            title={
-                              canCopyPassword
-                                ? `Copy password for ${item.title}`
-                                : 'Reveal password before copying'
-                            }
+                            title={`Copy password for ${item.title}`}
                           >
-                            {copiedId === item.id ? (
+                            {isCopyingPwd ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : copiedId === item.id ? (
                               <Check className="w-3.5 h-3.5 text-emerald-600" />
                             ) : (
                               <Copy className="w-3.5 h-3.5" />
@@ -469,12 +477,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           const isUnavailable = item.password === '[unavailable]';
           const isEmptyPassword = !item.password;
           const isDecryptingPwd = decryptingPasswordIds.has(item.id);
+          const isCopyingPwd = copyingPasswordId === item.id;
           const revealedPwd = decryptedPasswords[item.id];
           const canCopyPassword =
-            isRevealed &&
-            !isUnavailable &&
-            !isEmptyPassword &&
-            revealedPwd !== undefined;
+            !isUnavailable && !isEmptyPassword && !isCopyingPwd;
 
           const hasNotes = Boolean(item.notes);
           const hasEncryptedNote = hasNotes && isRsaEncrypted(item.notes);
@@ -626,7 +632,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     <button
                       type="button"
                       id={`btn-mobile-copy-pwd-${item.id}`}
-                      onClick={() => handleCopyPassword(item)}
+                      onClick={() => void handleCopyPassword(item)}
                       disabled={!canCopyPassword}
                       className={`p-2 rounded-lg border transition-colors ${
                         !canCopyPassword
@@ -634,13 +640,11 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                           : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
                       }`}
                       aria-label={`Copy password for ${item.title}`}
-                      title={
-                        canCopyPassword
-                          ? `Copy password for ${item.title}`
-                          : 'Reveal password before copying'
-                      }
+                      title={`Copy password for ${item.title}`}
                     >
-                      {copiedId === item.id ? (
+                      {isCopyingPwd ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : copiedId === item.id ? (
                         <Check className="w-4 h-4 text-emerald-600" />
                       ) : (
                         <Copy className="w-4 h-4" />
